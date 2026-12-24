@@ -44,6 +44,18 @@ The thresholds are 40 px for touch targets, 12 px for text and 16 px for form fi
 
 The default device can be changed in a config file: see [docs/instance.md](docs/instance.md).
 
+## Scope
+
+- Owns one throwaway headless browser per run, the steps played in it, the screenshots, the `probe` report and the list of page errors.
+- Does not drive your own browser or profile, keep cookies between runs, or emulate iOS Safari.
+- Needs no other tool. Uses the first Chrome, Chromium or Brave it finds, or `MOBILE_SHOT_CHROME`; without one it stops with an error.
+
+## Data sources
+
+- The page at the URL you pass: loaded in the headless browser (rendering it is the job), with whatever that page itself requests.
+- Settings: local `config.toml` and `MOBILE_SHOT_*` variables.
+- `--fake-audio`: a local WAV file served to the page as the microphone.
+
 ## Tests
 
 ```sh
