@@ -19,13 +19,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 ## Use
 
+From the clone:
+
 ```sh
-mobile-shot http://localhost:3000 --out shots \
+.venv/bin/python mobile-shot http://localhost:3000 --out shots \
   --step 'tap:#name' --step 'compose:Ada Lovelace' --step 'tap:#order' \
   --step 'shot:after' --step 'probe'
 ```
 
-`mobile-shot --help` lists every step (tap, click, swipe, scroll, type, compose, recompose, commit, key, js, shot, full, probe, wait) and option (`--dark`, `--desktop`, `--auth`, `--cookie`, `--fake-audio`, `--insecure`, `--w`, `--h`, `--dpr`).
+`.venv/bin/python mobile-shot --help` lists every step (tap, click, swipe, scroll, type, compose, recompose, commit, key, js, shot, full, probe, wait) and option (`--dark`, `--desktop`, `--auth`, `--cookie`, `--fake-audio`, `--insecure`, `--w`, `--h`, `--dpr`).
 
 `probe` reports what usually goes wrong on a phone. On the test page above it prints ([full output](docs/demo-output.txt)):
 
