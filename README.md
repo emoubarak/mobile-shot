@@ -15,6 +15,8 @@ git clone https://github.com/emoubarak/mobile-shot
 cd mobile-shot
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python mobile-shot "file://$PWD/tests/fixture.html" --out out
+ln -s "$PWD/mobile-shot" ~/.local/bin/mobile-shot   # optional; needs websockets for the system Python
+mobile-shot doctor
 ```
 
 ## Use
@@ -40,7 +42,9 @@ From the clone:
 
 The thresholds are 40 px for touch targets, 12 px for text and 16 px for form fields (below that, iOS Safari zooms in on focus).
 
-## Configure
+## Configuration
+
+`mobile-shot install` writes a commented `config.toml` if there is none (there is no service); `MOBILE_SHOT_HOME` moves its folder. `mobile-shot config`, `doctor`, `status` and `uninstall` do what their names say.
 
 The default device can be changed in a config file: see [docs/instance.md](docs/instance.md).
 
@@ -56,6 +60,10 @@ The default device can be changed in a config file: see [docs/instance.md](docs/
 - Settings: local `config.toml` and `MOBILE_SHOT_*` variables.
 - `--fake-audio`: a local WAV file served to the page as the microphone.
 
+## Works with
+
+- Works with any installed Chrome, Chromium or Brave; without one, it stops with an error.
+
 ## Tests
 
 ```sh
@@ -66,7 +74,7 @@ End to end against local pages on random ports; the browser tests are skipped wh
 
 ## Design
 
-One Python file. Each run starts its own browser with a throwaway profile on a free port and deletes it afterwards, so runs do not share cookies or state. Rendering uses SwiftShader, so no GPU is touched. `--auth` answers the HTTP Basic challenge of the target origin only, so third parties loaded by the page never receive the password.
+One command and a small module for the common verbs. Each run starts its own browser with a throwaway profile on a free port and deletes it afterwards, so runs do not share cookies or state. Rendering uses SwiftShader, so no GPU is touched. `--auth` answers the HTTP Basic challenge of the target origin only, so third parties loaded by the page never receive the password.
 
 ## Known limits
 

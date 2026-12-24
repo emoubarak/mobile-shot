@@ -1,0 +1,6 @@
+name = "mobile-shot"
+summary = "Screenshot and probe a web page the way a phone sees it."
+command = "mobile-shot"
+skill = "skills/mobile-shot"
+approvals = false
+engine = false

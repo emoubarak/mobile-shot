@@ -25,7 +25,13 @@ A throwaway profile is used, steps are played in order, then page errors are lis
 import argparse, asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
 import base64, tomllib, urllib.parse, urllib.request
 
-import websockets
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import verbs
+
+try:
+    import websockets
+except ImportError:            # --help, install, config and doctor work without it; a capture does not
+    websockets = None
 
 DEFAULTS = {
     "w": 448, "h": 930, "dpr": 2.25,
@@ -39,8 +45,9 @@ BROWSERS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-brows
 
 def load_config():
     """Defaults, then the [defaults] table of the config file, then MOBILE_SHOT_CHROME / MOBILE_SHOT_INSECURE."""
-    path = os.environ.get("MOBILE_SHOT_CONFIG") or os.path.join(
-        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "mobile-shot", "config.toml")
+    home = os.environ.get("MOBILE_SHOT_HOME") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "mobile-shot")
+    path = os.environ.get("MOBILE_SHOT_CONFIG") or os.path.join(os.path.expanduser(home), "config.toml")
     cfg = dict(DEFAULTS)
     if os.path.exists(path):
         with open(path, "rb") as f:
@@ -333,9 +340,52 @@ async def main(a):
         shutil.rmtree(prof, ignore_errors=True)
 
 
+COMMON = ("install", "uninstall", "doctor", "config", "status")
+TEMPLATE = """# mobile-shot configuration. Every key is optional (docs/instance.md).
+# [defaults]
+# w = 448
+# h = 930
+# dpr = 2.25
+# model = "Pixel 8 Pro"
+# android = "16"
+# chrome_version = "142"
+# ua = ""
+# chrome = ""
+# insecure = false
+"""
+
+
+def common_tool():
+    class Settings(verbs.Tool):
+        def load_config(self):                # the settings live in the [defaults] table
+            try:
+                return load_config()
+            except (OSError, tomllib.TOMLDecodeError) as error:
+                raise SystemExit(f"mobile-shot: cannot read {self.config_path()}: {error}") from error
+
+    def checks(cfg):
+        found = next(filter(None, map(shutil.which, [cfg["chrome"]] if cfg["chrome"] else BROWSERS)), None)
+        return [("ok", "browser", found) if found else
+                ("failure", "browser", "no Chrome, Chromium or Brave (set MOBILE_SHOT_CHROME)"),
+                ("ok", "websockets", "installed") if websockets else
+                ("failure", "websockets", "not installed for this Python: pip install websockets")]
+
+    return Settings("mobile-shot", os.path.realpath(__file__), TEMPLATE, DEFAULTS, checks=checks)
+
+
+def common(argv):
+    ap = argparse.ArgumentParser(prog="mobile-shot")
+    verbs.add_common_verbs(ap.add_subparsers(dest="command", required=True))
+    return verbs.run_common_verb(common_tool(), ap.parse_args(argv))
+
+
 def cli(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in COMMON:            # a URL never is one of these words
+        return common(argv)
     cfg = load_config()
-    ap = argparse.ArgumentParser(prog="mobile-shot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(prog="mobile-shot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="Other verbs: install, uninstall, doctor, config, status (each with --help).")
     ap.add_argument("url")
     ap.add_argument("--out", required=True, help="folder for the screenshots")
     ap.add_argument("--w", type=int, default=cfg["w"])
@@ -350,8 +400,10 @@ def cli(argv=None):
     ap.add_argument("--insecure", action="store_true", default=cfg["insecure"], help="accept invalid TLS certificates")
     a = ap.parse_args(argv)
     a.cfg = cfg
+    if websockets is None:
+        sys.exit("mobile-shot: the websockets package is missing: pip install websockets")
     asyncio.run(main(a))
 
 
 if __name__ == "__main__":
-    cli()
+    sys.exit(cli())

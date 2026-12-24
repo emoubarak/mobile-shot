@@ -9,4 +9,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - run: pip install ruff && ruff check . mobile-shot
       - run: python -m unittest discover -s tests -v
