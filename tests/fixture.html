@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corner Bakery (fixture)</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0; padding: 20px; background: #faf7f2; color: #222; }
+  h1 { margin: 0 0 4px; }
+  .banner { width: 560px; background: #f3d9a4; padding: 12px; border-radius: 8px; }
+  input { font-size: 14px; padding: 12px; width: 100%; box-sizing: border-box; border: 1px solid #bbb; border-radius: 8px; }
+  button { margin-top: 12px; padding: 14px 24px; font-size: 16px; border: 0; border-radius: 8px; background: #7a4b22; color: #fff; }
+  .tiny { font-size: 10px; }
+  .dot { width: 24px; height: 24px; padding: 0; }
+  @media (prefers-color-scheme: dark) { body { background: #1d1a17; color: #eee; } .banner { color: #222; } }
+</style>
+<h1>Corner Bakery</h1>
+<p>A deliberately flawed page: each flaw is something the probe reports.</p>
+<div class="banner">This banner is 560 px wide, wider than the phone.</div>
+<p><input id="name" placeholder="Your name (14 px field)"></p>
+<button id="order">Order bread</button>
+<p>More <button class="dot" aria-label="info">i</button></p>
+<p class="tiny">Ten pixel legal text.</p>
+<p id="out">waiting</p>
+<script>
+  document.getElementById('order').addEventListener('pointerdown', e => {
+    document.getElementById('out').textContent = 'ordered by ' + e.pointerType + ': ' + document.getElementById('name').value;
+  });
+</script>

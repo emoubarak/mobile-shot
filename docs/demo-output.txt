@@ -1,0 +1,22 @@
+tap #name -> ok
+tap #order -> ok
+saved docs/demo.png
+probe {
+ "vw": 448,
+ "vh": 1254,
+ "dpr": 2.25,
+ "coarse": true,
+ "hoverNone": true,
+ "hscroll": 604,
+ "offscreen": [],
+ "smallTargets": [
+  "button.dot \"info\" 24x24"
+ ],
+ "tinyText": [
+  "p.tiny \"Ten pixel legal text.\" 10px"
+ ],
+ "smallInputs": [
+  "input#name \"Ada\" 14px"
+ ],
+ "overflow": []
+}

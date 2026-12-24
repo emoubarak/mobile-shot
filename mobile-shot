@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""Screenshot and probe a web page the way a phone sees it (headless Chrome, real touch events).
+
+The default device is a 448x930 CSS px phone, DPR 2.25, touch screen (pointer:coarse, hover:none), Android Chrome.
+A throwaway profile is used, steps are played in order, then page errors are listed.
+
+    mobile-shot URL --out DIR [--dark] [--auth user:password] [--cookie 'a=b; c=d'] [--w 448 --h 930]
+        --step 'wait:1.5'                sleep (seconds)
+        --step 'tap:CSS'                 real touch (Input.dispatchTouchEvent) at the centre of the element
+        --step 'click:CSS'               el.click() in JS (when a touch is not enough)
+        --step 'swipe:CSS,dy'            drag a finger on the element (dy > 0: downwards)
+        --step 'scroll:CSS'              scroll the element into view
+        --step 'type:text'               insert text into the focused element (Input.insertText)
+        --step 'compose:two words'       type like a mobile keyboard: each word composed letter by letter, then committed
+        --step 'recompose:start,end,text'  put an existing range back into composition with new text (keyboard correction)
+        --step 'commit:text'             commit the current composition as text
+        --step 'key:Enter'               key press (Enter, Escape, Tab, Backspace, ArrowUp...)
+        --step 'js:code'                 evaluate JS in the page (result printed)
+        --step 'shot:name'               screenshot of the visible screen -> DIR/name.png
+        --step 'full:name'               screenshot of the whole page -> DIR/name.png (capped at 12000 px)
+        --step 'probe'                   report: horizontal scroll, off-screen controls, touch targets < 40 px,
+                                         text < 12 px, inputs < 16 px, overflowing elements
+    Without steps: wait:1.5, shot:screen, full:page, probe.
+"""
+import argparse, asyncio, json, os, shutil, socket, subprocess, sys, tempfile, time
+import base64, tomllib, urllib.parse, urllib.request
+
+import websockets
+
+DEFAULTS = {
+    "w": 448, "h": 930, "dpr": 2.25,
+    "model": "Pixel 8 Pro", "android": "16", "chrome_version": "142",
+    "ua": "",          # empty: built from model, android and chrome_version
+    "chrome": "",      # browser binary; empty: first Chrome, Chromium or Brave found
+    "insecure": False,  # accept invalid TLS certificates
+}
+BROWSERS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser")
+
+
+def load_config():
+    """Defaults, then the [defaults] table of the config file, then MOBILE_SHOT_CHROME / MOBILE_SHOT_INSECURE."""
+    path = os.environ.get("MOBILE_SHOT_CONFIG") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "mobile-shot", "config.toml")
+    cfg = dict(DEFAULTS)
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            user = tomllib.load(f).get("defaults", {})
+        unknown = set(user) - set(cfg)
+        if unknown:
+            sys.exit(f"mobile-shot: unknown keys in {path}: {', '.join(sorted(unknown))}")
+        cfg.update(user)
+    if os.environ.get("MOBILE_SHOT_CHROME"):
+        cfg["chrome"] = os.environ["MOBILE_SHOT_CHROME"]
+    if os.environ.get("MOBILE_SHOT_INSECURE"):
+        cfg["insecure"] = os.environ["MOBILE_SHOT_INSECURE"] not in ("0", "false", "no")
+    return cfg
+
+
+def user_agent(cfg):
+    return cfg["ua"] or (f"Mozilla/5.0 (Linux; Android {cfg['android']}; {cfg['model']}) AppleWebKit/537.36 "
+                         f"(KHTML, like Gecko) Chrome/{cfg['chrome_version']}.0.0.0 Mobile Safari/537.36")
+
+
+def find_browser(cfg):
+    for name in ([cfg["chrome"]] if cfg["chrome"] else BROWSERS):
+        found = shutil.which(name)
+        if found:
+            return found
+    sys.exit("mobile-shot: no Chrome, Chromium or Brave found (set MOBILE_SHOT_CHROME)")
+
+
+def origin(url):
+    u = urllib.parse.urlsplit(url)
+    port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+    return (u.scheme, u.hostname, port)
+
+
+PROBE = r"""
+(() => {
+  const vw = document.documentElement.clientWidth, vh = innerHeight, out = {vw, vh, dpr: devicePixelRatio,
+    coarse: matchMedia('(pointer:coarse)').matches, hoverNone: matchMedia('(hover:none)').matches,
+    hscroll: document.documentElement.scrollWidth > vw + 1 ? document.documentElement.scrollWidth : 0,
+    offscreen: [], smallTargets: [], tinyText: [], smallInputs: [], overflow: []};
+  const vis = el => el.checkVisibility ? el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true}) : !!el.offsetWidth;
+  const name = el => {
+    const t = (el.getAttribute('aria-label') || el.innerText || el.value || el.title || el.placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '') + (t ? ' "' + t + '"' : '');
+  };
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=switch]';
+  for (const el of document.querySelectorAll(INTER)) {
+    if (!vis(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (r.right > vw + 1.5 || r.left < -1.5) out.offscreen.push(name(el) + ` [${Math.round(r.left)}..${Math.round(r.right)}]`);
+    const inline = el.tagName === 'A' && getComputedStyle(el).display === 'inline' && el.closest('p,li,td');
+    if (!inline && (r.width < 40 || r.height < 40) && r.top < vh * 3) out.smallTargets.push(name(el) + ` ${Math.round(r.width)}x${Math.round(r.height)}`);
+    if (/INPUT|TEXTAREA|SELECT/.test(el.tagName) && parseFloat(getComputedStyle(el).fontSize) < 16) out.smallInputs.push(name(el) + ' ' + getComputedStyle(el).fontSize);
+  }
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  while (walker.nextNode()) {
+    const n = walker.currentNode, el = n.parentElement;
+    if (!el || seen.has(el) || !n.textContent.trim() || !vis(el)) continue;
+    seen.add(el);
+    const fs = parseFloat(getComputedStyle(el).fontSize);
+    if (fs < 12) out.tinyText.push(name(el) + ' ' + fs + 'px');
+  }
+  for (const el of document.querySelectorAll('body *')) {
+    if (!vis(el)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.overflowX !== 'visible' && cs.overflowX !== 'clip') continue;
+    if (el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0 && el.getBoundingClientRect().right > vw + 1) out.overflow.push(name(el) + ` ${el.scrollWidth}>${el.clientWidth}`);
+  }
+  for (const k of ['offscreen', 'smallTargets', 'tinyText', 'smallInputs', 'overflow']) {
+    const n = out[k].length; out[k] = [...new Set(out[k])].slice(0, 25); if (n > 25) out[k].push(`… (${n} in total)`);
+  }
+  return out;
+})()
+"""
+
+
+class CDP:
+    def __init__(self, ws):
+        self.ws, self.n, self.wait, self.events, self.handlers = ws, 0, {}, [], {}
+
+    async def run(self):
+        async for m in self.ws:
+            d = json.loads(m)
+            if "id" in d and d["id"] in self.wait:
+                self.wait.pop(d["id"]).set_result(d)
+            elif d.get("method") in self.handlers:
+                asyncio.create_task(self.handlers[d["method"]](d["params"], d.get("sessionId")))
+            else:
+                self.events.append(d)
+
+    async def call(self, method, params=None, sid=None):
+        self.n += 1
+        msg = {"id": self.n, "method": method, "params": params or {}}
+        if sid:
+            msg["sessionId"] = sid
+        f = asyncio.get_event_loop().create_future()
+        self.wait[self.n] = f
+        await self.ws.send(json.dumps(msg))
+        d = await asyncio.wait_for(f, 60)
+        if "error" in d:
+            raise RuntimeError(f"{method}: {d['error']}")
+        return d.get("result", {})
+
+
+async def main(a):
+    os.makedirs(a.out, exist_ok=True)
+    chrome = find_browser(a.cfg)
+    prof = tempfile.mkdtemp(prefix="mobileshot-")
+    _s = socket.socket(); _s.bind(("127.0.0.1", 0)); port = _s.getsockname()[1]; _s.close()
+    p = subprocess.Popen([chrome, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={prof}",
+                          "--no-first-run", "--no-default-browser-check",
+                          "--hide-scrollbars", "--force-device-scale-factor=1", "--enable-unsafe-swiftshader",
+                          "--use-angle=swiftshader"] + (["--ignore-certificate-errors"] if a.insecure else []) + ([ "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                          f"--use-file-for-fake-audio-capture={a.fake_audio}"] if a.fake_audio else []) + ["about:blank"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        v = None
+        for _ in range(400):
+            if p.poll() is not None:
+                break
+            try:
+                v = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version"))
+                break
+            except Exception:
+                time.sleep(0.1)
+        if v is None:
+            sys.exit(f"mobile-shot: {chrome} did not open its DevTools port (exit code {p.poll()})")
+        async with websockets.connect(v["webSocketDebuggerUrl"], max_size=2 ** 28) as ws:
+            c = CDP(ws)
+            reader = asyncio.create_task(c.run())
+            t = await c.call("Target.createTarget", {"url": "about:blank"})
+            sid = (await c.call("Target.attachToTarget", {"targetId": t["targetId"], "flatten": True}))["sessionId"]
+            for m in ("Page.enable", "Runtime.enable", "Network.enable", "Log.enable"):
+                await c.call(m, sid=sid)
+            await c.call("Emulation.setDeviceMetricsOverride", {"width": a.w, "height": a.h, "deviceScaleFactor": a.dpr,
+                                                                "mobile": not a.desktop, "screenWidth": a.w, "screenHeight": a.h}, sid)
+            if not a.desktop:
+                await c.call("Emulation.setTouchEmulationEnabled", {"enabled": True, "maxTouchPoints": 5}, sid)
+            if not a.desktop:
+                await c.call("Emulation.setUserAgentOverride", {"userAgent": user_agent(a.cfg), "platform": "Linux armv8l",
+                         "userAgentMetadata": {"platform": "Android", "platformVersion": a.cfg["android"], "architecture": "",
+                                               "model": a.cfg["model"], "mobile": True,
+                                               "brands": [{"brand": "Chromium", "version": a.cfg["chrome_version"]}]}}, sid)
+            feats = [{"name": "prefers-color-scheme", "value": "dark" if a.dark else "light"}]
+            await c.call("Emulation.setEmulatedMedia", {"features": feats}, sid)
+            if a.auth:
+                # Answer the Basic challenge of the target origin only: a header added to every request would hand
+                # the password to each third party the page loads.
+                user, _, password = a.auth.partition(":")
+                answered = set()
+
+                async def paused(ev_, s_):
+                    await c.call("Fetch.continueRequest", {"requestId": ev_["requestId"]}, s_)
+
+                async def auth_required(ev_, s_):
+                    rid = ev_["requestId"]
+                    ours = origin(ev_["request"]["url"]) == origin(a.url) == origin(ev_["authChallenge"]["origin"])
+                    if ours and rid not in answered:  # a second challenge means wrong credentials: give up
+                        answered.add(rid)
+                        reply = {"response": "ProvideCredentials", "username": user, "password": password}
+                    else:
+                        reply = {"response": "CancelAuth"}
+                    await c.call("Fetch.continueWithAuth", {"requestId": rid, "authChallengeResponse": reply}, s_)
+
+                c.handlers.update({"Fetch.requestPaused": paused, "Fetch.authRequired": auth_required})
+                await c.call("Fetch.enable", {"handleAuthRequests": True}, sid)
+            if a.cookie:
+                for kv in a.cookie.split(";"):
+                    if "=" in kv:
+                        k, val = kv.strip().split("=", 1)
+                        await c.call("Network.setCookie", {"name": k, "value": val, "url": a.url}, sid)
+            await c.call("Page.navigate", {"url": a.url}, sid)
+            for _ in range(150):
+                r = await c.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True}, sid)
+                if r["result"].get("value") == "complete":
+                    break
+                await asyncio.sleep(0.1)
+
+            async def ev(expr):
+                r = await c.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True}, sid)
+                if "exceptionDetails" in r:
+                    return "EXCEPTION " + json.dumps(r["exceptionDetails"].get("exception", {}).get("description", r["exceptionDetails"].get("text")))[:400]
+                return r["result"].get("value")
+
+            async def shot(nm, full=False):
+                nm = os.path.basename(nm)
+                prm = {"format": "png", "captureBeyondViewport": full}
+                if full:
+                    m = await c.call("Page.getLayoutMetrics", sid=sid)
+                    cs = m["cssContentSize"]
+                    prm["clip"] = {"x": 0, "y": 0, "width": a.w, "height": min(cs["height"], 12000), "scale": 1}
+                d = await c.call("Page.captureScreenshot", prm, sid)
+                path = os.path.join(a.out, nm + ".png")
+                open(path, "wb").write(base64.b64decode(d["data"]))
+                print("saved", path)
+
+            steps = a.step or ["wait:1.5", "shot:screen", "full:page", "probe"]
+            for s in steps:
+                k, _, v = s.partition(":")
+                if k == "wait":
+                    await asyncio.sleep(float(v or 1))
+                elif k in ("tap", "click", "scroll"):
+                    sel = json.dumps(v)
+                    r = await ev(f"(()=>{{const e=document.querySelector({sel});if(!e)return null;e.scrollIntoView({{block:'center'}});"
+                                 f"const r=e.getBoundingClientRect();{'e.click();' if k == 'click' else ''}return [r.x+r.width/2,r.y+r.height/2]}})()")
+                    if not r:
+                        print(f"! {k}: not found {v}")
+                        continue
+                    if k == "tap":
+                        x, y = r
+                        await c.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]}, sid)
+                        await asyncio.sleep(0.05)
+                        await c.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}, sid)
+                    await asyncio.sleep(0.4)
+                    print(f"{k} {v} -> ok")
+                elif k == "swipe":
+                    # finger drag "CSS,dy" (dy > 0: the finger moves down), 12 steps over ~300 ms
+                    sel, _, dy = v.rpartition(",")
+                    r = await ev(f"(()=>{{const e=document.querySelector({json.dumps(sel)});if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+                    if not r:
+                        print(f"! swipe: not found {sel}")
+                        continue
+                    x, y0, dy = r[0], r[1] - float(dy) / 2, float(dy)
+                    await c.call("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y0}]}, sid)
+                    for i in range(1, 13):
+                        await asyncio.sleep(0.025)
+                        await c.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y0 + dy * i / 12}]}, sid)
+                    await c.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []}, sid)
+                    await asyncio.sleep(0.4)
+                    print(f"swipe {sel} {dy:+.0f} px -> ok")
+                elif k == "type":
+                    await c.call("Input.insertText", {"text": v}, sid)
+                elif k == "recompose":
+                    # a mobile keyboard taking a committed word back into composition (setComposingRegion), then replacing it
+                    a_, b_, txt = v.split(",", 2)
+                    await c.call("Input.imeSetComposition", {"text": txt, "selectionStart": len(txt), "selectionEnd": len(txt),
+                                                             "replacementStart": int(a_), "replacementEnd": int(b_)}, sid)
+                elif k == "commit":
+                    await c.call("Input.insertText", {"text": v}, sid)
+                elif k == "compose":
+                    # like a mobile keyboard: each word composed letter by letter (underlined), committed by the space
+                    for wi, word in enumerate(v.split(" ")):
+                        for i in range(1, len(word) + 1):
+                            await c.call("Input.imeSetComposition", {"text": word[:i], "selectionStart": i, "selectionEnd": i}, sid)
+                            await asyncio.sleep(0.03)
+                        await c.call("Input.insertText", {"text": word + (" " if wi < len(v.split(" ")) - 1 else "")}, sid)
+                        await asyncio.sleep(0.05)
+                elif k == "key":
+                    codes = {"Enter": 13, "Escape": 27, "Tab": 9, "Backspace": 8, "ArrowUp": 38, "ArrowDown": 40,
+                             "ArrowLeft": 37, "ArrowRight": 39}
+                    kc = codes.get(v, 0)
+                    txt = "\r" if v == "Enter" else None
+                    for t_ in ("keyDown", "keyUp"):
+                        prm = {"type": t_, "key": v, "code": v, "windowsVirtualKeyCode": kc}
+                        if txt and t_ == "keyDown":
+                            prm["text"] = txt
+                        await c.call("Input.dispatchKeyEvent", prm, sid)
+                elif k == "js":
+                    print("js ->", json.dumps(await ev(v), ensure_ascii=False)[:1500])
+                elif k == "shot":
+                    await shot(v or "screen")
+                elif k == "full":
+                    await shot(v or "page", True)
+                elif k == "probe":
+                    print("probe", json.dumps(await ev(PROBE), ensure_ascii=False, indent=1))
+                else:
+                    print(f"! unknown step: {s}")
+            errs = []
+            for e in c.events:
+                m = e.get("method")
+                if m == "Runtime.exceptionThrown":
+                    errs.append("exception: " + e["params"]["exceptionDetails"].get("exception", {}).get("description", "")[:300])
+                elif m == "Runtime.consoleAPICalled" and e["params"]["type"] in ("error", "warning"):
+                    errs.append("console." + e["params"]["type"] + ": " + " ".join(str(x.get("value", x.get("description", "")))[:200] for x in e["params"]["args"]))
+                elif m == "Log.entryAdded" and e["params"]["entry"]["level"] == "error":
+                    errs.append("log: " + e["params"]["entry"]["text"][:200] + " " + e["params"]["entry"].get("url", "")[:120])
+            if errs:
+                print("page errors:")
+                for x in errs[:30]:
+                    print("  ", x)
+            reader.cancel()
+    finally:
+        p.terminate()
+        try:
+            p.wait(5)
+        except Exception:
+            p.kill()
+        shutil.rmtree(prof, ignore_errors=True)
+
+
+def cli(argv=None):
+    cfg = load_config()
+    ap = argparse.ArgumentParser(prog="mobile-shot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("url")
+    ap.add_argument("--out", required=True, help="folder for the screenshots")
+    ap.add_argument("--w", type=int, default=cfg["w"])
+    ap.add_argument("--h", type=int, default=cfg["h"])
+    ap.add_argument("--dpr", type=float, default=cfg["dpr"])
+    ap.add_argument("--dark", action="store_true", help="prefers-color-scheme: dark")
+    ap.add_argument("--auth", help="user:password, sent only to the origin of URL when it asks")
+    ap.add_argument("--cookie")
+    ap.add_argument("--step", action="append")
+    ap.add_argument("--desktop", action="store_true", help="mouse, no touch, no Android user agent")
+    ap.add_argument("--fake-audio", help="WAV file served as the microphone (getUserMedia)")
+    ap.add_argument("--insecure", action="store_true", default=cfg["insecure"], help="accept invalid TLS certificates")
+    a = ap.parse_args(argv)
+    a.cfg = cfg
+    asyncio.run(main(a))
+
+
+if __name__ == "__main__":
+    cli()
