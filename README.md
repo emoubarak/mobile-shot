@@ -14,7 +14,7 @@
 It emulates a phone in desktop Chrome, not iOS Safari ([known limits](#known-limits)).
 
 <p align="center">
-<img src="docs/demo.png" alt="A flawed test page captured at 448x930, DPR 2.25, after typing a name and tapping the button" width="30%" align="top">
+<img src="docs/demo.png" alt="A flawed test page captured at 448x930, DPR 2.25, after typing a name and tapping the button, cropped to the content" width="30%" align="top">
 <img src="docs/probe.svg" alt="The probe report printed for the same test page" width="65%" align="top">
 </p>
 
