@@ -1,6 +1,6 @@
 # mobile-shot
 
-<p align="center"><img src="docs/banner.svg" alt="mobile-shot: screenshot and probe a web page the way a phone sees it" width="100%"></p>
+<p align="center"><img src="docs/banner.svg" alt="mobile-shot: screenshot and probe a web page the way a phone sees it" width="640"></p>
 
 [![tests](https://github.com/emoubarak/mobile-shot/actions/workflows/test.yml/badge.svg)](https://github.com/emoubarak/mobile-shot/actions/workflows/test.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
@@ -13,12 +13,9 @@
 
 It emulates a phone in desktop Chrome, not iOS Safari ([known limits](#known-limits)).
 
-<p align="center">
-<img src="docs/demo.png" alt="A flawed test page captured at 448x930, DPR 2.25, after typing a name and tapping the button, cropped to the content" width="30%" align="top">
-<img src="docs/probe.svg" alt="The probe report printed for the same test page" width="65%" align="top">
-</p>
+<p align="center"><img src="docs/demo.png" alt="A flawed test page captured at 448x930, DPR 2.25, after typing a name and tapping the button, cropped to the content" width="420"></p>
 
-<p align="center"><sub>Left: after typing a name and tapping the button. Right: what the first command below prints.</sub></p>
+<p align="center"><sub>The bundled test page after typing a name and tapping the button.</sub></p>
 
 ## Install
 
@@ -29,8 +26,9 @@ git clone https://github.com/emoubarak/mobile-shot
 cd mobile-shot
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python mobile-shot "file://$PWD/tests/fixture.html" --out out
-ln -s "$PWD/mobile-shot" ~/.local/bin/mobile-shot   # optional; needs websockets for the system Python
-mobile-shot doctor
+.venv/bin/python mobile-shot doctor
+mkdir -p ~/.local/bin                                  # the last two lines are optional: they need
+ln -s "$PWD/mobile-shot" ~/.local/bin/mobile-shot      # websockets for the system Python
 ```
 
 ## What it does
