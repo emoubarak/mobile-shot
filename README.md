@@ -1,10 +1,24 @@
 # mobile-shot
 
-Screenshot and probe a web page the way a phone sees it, from the command line. It drives a headless Chrome through the DevTools protocol with touch emulation on, so `(pointer:coarse)` and `(hover:none)` rules apply, taps are real touch events, and text can be typed the way a mobile keyboard composes it.
+<p align="center"><img src="docs/banner.svg" alt="mobile-shot: screenshot and probe a web page the way a phone sees it" width="100%"></p>
 
-For people (and coding agents) who build web apps used on phones and want to check a change without picking one up.
+[![tests](https://github.com/emoubarak/mobile-shot/actions/workflows/test.yml/badge.svg)](https://github.com/emoubarak/mobile-shot/actions/workflows/test.yml)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-![A flawed test page captured at 448x930, DPR 2.25](docs/demo.png)
+**Check your web page on a phone layout without picking up a phone: screenshots, touch events and a list of layout problems.**
+
+- **Touch, not a narrow window.** `(pointer:coarse)` and `(hover:none)` apply, and taps are real touch events.
+- **A probe report.** Sideways scroll, small touch targets, tiny text, form fields that make iOS Safari zoom.
+- **A throwaway browser per run.** Your own browser and profile are not driven.
+
+It emulates a phone in desktop Chrome, not iOS Safari ([known limits](#known-limits)).
+
+<p align="center">
+<img src="docs/demo.png" alt="A flawed test page captured at 448x930, DPR 2.25, after typing a name and tapping the button" width="30%" align="top">
+<img src="docs/probe.svg" alt="The probe report printed for the same test page" width="65%" align="top">
+</p>
+
+<p align="center"><sub>Left: after typing a name and tapping the button. Right: what the first command below prints.</sub></p>
 
 ## Install
 
@@ -18,6 +32,12 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ln -s "$PWD/mobile-shot" ~/.local/bin/mobile-shot   # optional; needs websockets for the system Python
 mobile-shot doctor
 ```
+
+## What it does
+
+Screenshot and probe a web page the way a phone sees it, from the command line. It drives a headless Chrome through the DevTools protocol with touch emulation on, so `(pointer:coarse)` and `(hover:none)` rules apply, taps are real touch events, and text can be typed the way a mobile keyboard composes it.
+
+For people (and coding agents) who build web apps used on phones and want to check a change without picking one up.
 
 ## Use
 
